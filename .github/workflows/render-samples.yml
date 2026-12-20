@@ -14,18 +14,29 @@ on:
         default: "64"
 
 jobs:
+  plan:
+    name: list the shots
+    runs-on: ubuntu-latest
+    outputs:
+      shots: ${{ steps.list.outputs.shots }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        name: Read the shot list from the script
+        run: |
+          shots=$(python3 scripts/list_shots.py)
+          echo "shots=$shots" >> "$GITHUB_OUTPUT"
+          echo "shots: $shots"
+
   render:
     name: render ${{ matrix.shot }}
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        shot:
-          - 01_lineup
-          - 02_adam
-          - 03_mia
-          - 04_the_ai
+        shot: ${{ fromJSON(needs.plan.outputs.shots) }}
     steps:
       - uses: actions/checkout@v4
 
