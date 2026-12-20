@@ -1,0 +1,43 @@
+name: Render character samples
+
+on:
+  workflow_dispatch:
+    inputs:
+      width:
+        description: "Render width (1920 = HD, 3840 = 4K)"
+        default: "1920"
+      height:
+        description: "Render height (1080 = HD, 2160 = 4K)"
+        default: "1080"
+      samples:
+        description: "Cycles samples (64 = quick, 256+ = final)"
+        default: "64"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2 LTS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0 xz-utils
+          curl -L -o blender.tar.xz https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+          mkdir -p "$HOME/blender"
+          tar -xf blender.tar.xz -C "$HOME/blender" --strip-components=1
+          echo "$HOME/blender" >> "$GITHUB_PATH"
+
+      - name: Render samples
+        run: |
+          blender -b -P scripts/make_samples.py -- \
+            --out renders \
+            --width "${{ inputs.width }}" \
+            --height "${{ inputs.height }}" \
+            --samples "${{ inputs.samples }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: character-samples
+          path: renders/*.png
