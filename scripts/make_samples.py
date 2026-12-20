@@ -1,18 +1,23 @@
 """
-THE LAST CITY - character sample renderer (Blender 4.2, headless, CPU).
+THE LAST CITY - character sample renderer v2 (Blender 4.2, headless, CPU).
 
 Run:
   blender -b -P scripts/make_samples.py -- --out renders --width 1920 --height 1080 --samples 64
 
-Builds simple toon-style versions of Adam, Mia and The AI from primitives and
-renders: lineup, Adam close-up, Mia close-up, AI close-up.
-These are look-dev samples, not final production models.
+v2 changes: smooth organic bodies (full figure with arms, legs, shoes), shaped
+jaw/chin, layered anime eyes with highlights, hair built from a cap plus
+strands, city backdrop with lit windows, rim lighting, depth of field,
+Freestyle outlines created with an explicit line style.
+
+Renders: 01_lineup, 02_adam, 03_mia, 04_the_ai
 """
 import argparse
 import math
 import os
+import random
 import sys
 
+import bmesh
 import bpy
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -34,7 +39,7 @@ def lin(hexstr):
     return (r ** 2.2, g ** 2.2, b ** 2.2, 1.0)
 
 
-def mat(name, hexstr, emit=0.0):
+def mat(name, hexstr, emit=0.0, rough=0.55, flat=0.3):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -45,108 +50,239 @@ def mat(name, hexstr, emit=0.0):
         n.inputs["Color"].default_value = lin(hexstr)
         n.inputs["Strength"].default_value = emit
     else:
-        n = nt.nodes.new("ShaderNodeBsdfDiffuse")
-        n.inputs["Color"].default_value = lin(hexstr)
+        n = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        n.inputs["Base Color"].default_value = lin(hexstr)
+        n.inputs["Roughness"].default_value = rough
+        n.inputs["Emission Color"].default_value = lin(hexstr)
+        n.inputs["Emission Strength"].default_value = flat
     nt.links.new(n.outputs[0], out.inputs["Surface"])
     return m
 
 
-def part(kind, loc, scale, material, parent, **kw):
+def adopt(obj, loc, scale, material, parent, rot=(0, 0, 0), sub=0):
+    obj.parent = parent
+    obj.location = loc
+    obj.scale = scale
+    obj.rotation_euler = rot
+    obj.data.materials.append(material)
+    bpy.ops.object.shade_smooth()
+    if sub:
+        m = obj.modifiers.new("sub", "SUBSURF")
+        m.levels = sub
+        m.render_levels = sub
+    return obj
+
+
+def part(kind, loc, scale, material, parent, rot=(0, 0, 0), sub=0, **kw):
     if kind == "sphere":
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=kw.get("r", 0.5), segments=48, ring_count=24)
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=kw.get("r", 1.0), segments=40, ring_count=24)
     elif kind == "cone":
-        bpy.ops.mesh.primitive_cone_add(radius1=kw["r1"], radius2=kw["r2"], depth=kw["d"], vertices=48)
+        bpy.ops.mesh.primitive_cone_add(radius1=kw["r1"], radius2=kw["r2"], depth=kw["d"], vertices=40)
     elif kind == "cyl":
         bpy.ops.mesh.primitive_cylinder_add(radius=kw["r"], depth=kw["d"], vertices=32)
     elif kind == "cube":
         bpy.ops.mesh.primitive_cube_add(size=1)
     elif kind == "torus":
-        bpy.ops.mesh.primitive_torus_add(major_radius=kw["R"], minor_radius=kw["r"], major_segments=64, minor_segments=12)
+        bpy.ops.mesh.primitive_torus_add(major_radius=kw["R"], minor_radius=kw["r"], major_segments=64, minor_segments=14)
+    return adopt(bpy.context.active_object, loc, scale, material, parent, rot, sub)
+
+
+def head_shape(parent, material, loc, r=0.5, scale=(1.0, 0.95, 1.1)):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=r, segments=48, ring_count=32)
     obj = bpy.context.active_object
-    if kind != "cube":
-        bpy.ops.object.shade_smooth()
-    obj.parent = parent
-    obj.location = loc
-    obj.scale = scale
-    if "rot" in kw:
-        obj.rotation_euler = kw["rot"]
-    obj.data.materials.append(material)
+    for v in obj.data.vertices:
+        t = max(0.0, -v.co.z / r)
+        v.co.x *= 1 - 0.38 * t ** 1.3
+        v.co.y *= 1 - 0.25 * t
+        if v.co.z < 0:
+            v.co.z *= 1.08
+    return adopt(obj, loc, scale, material, parent)
+
+
+def hair_cap(parent, material, loc, scale, r, front_cut, back_cut):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=r, segments=48, ring_count=32)
+    obj = bpy.context.active_object
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    kill = [v for v in bm.verts if v.co.z < (front_cut if v.co.y < -0.1 * r else back_cut)]
+    bmesh.ops.delete(bm, geom=kill, context="VERTS")
+    bm.to_mesh(obj.data)
+    bm.free()
+    adopt(obj, loc, scale, material, parent)
+    sol = obj.modifiers.new("solid", "SOLIDIFY")
+    sol.thickness = 0.02
     return obj
 
 
-SKIN = mat("skin", "#f6d3b3")
-SKIN_DARK = mat("neck", "#f2c9a5")
-WHITE = mat("white", "#ffffff")
-MOUTH = mat("mouth", "#a5655a")
+def strand(parent, material, x, y, z, w, l, rot):
+    return part("sphere", (x, y, z), (w, w * 0.6, l), material, parent, rot=rot, r=1.0)
 
 
-def human(name, x, jacket, trim, hair, eye, long_hair):
+SKIN = mat("skin", "#f6d3b3", rough=0.6, flat=0.35)
+SKIN_SHADE = mat("skin_shade", "#e9b995")
+WHITE = mat("white", "#ffffff", emit=1.0)
+LASH = mat("lash", "#0d0f1f")
+MOUTH = mat("mouth", "#b5655e")
+HILITE = mat("hilite", "#ffffff", emit=5.0)
+
+HEAD_Z = 2.8
+
+
+def face(parent, eye_hex, brow_mat):
+    iris = mat("iris_" + eye_hex, eye_hex, emit=1.4)
+    pupil = mat("pupil", "#070a18")
+    for k in (-1, 1):
+        x = k * 0.18
+        part("sphere", (x, -0.462, HEAD_Z - 0.02), (0.105, 0.03, 0.125), WHITE, parent, r=1.0)
+        part("sphere", (x, -0.484, HEAD_Z - 0.025), (0.078, 0.03, 0.105), iris, parent, r=1.0)
+        part("sphere", (x, -0.494, HEAD_Z - 0.03), (0.04, 0.03, 0.06), pupil, parent, r=1.0)
+        part("sphere", (x + 0.03, -0.506, HEAD_Z + 0.02), (0.022, 0.015, 0.022), HILITE, parent, r=1.0)
+        part("sphere", (x - 0.025, -0.504, HEAD_Z - 0.06), (0.011, 0.01, 0.011), HILITE, parent, r=1.0)
+        part("sphere", (x, -0.478, HEAD_Z + 0.115), (0.125, 0.022, 0.02), LASH, parent, rot=(0, k * -0.12, 0), r=1.0)
+        part("cube", (x, -0.45, HEAD_Z + 0.2), (0.13, 0.02, 0.028), brow_mat, parent, rot=(0, k * 0.14, 0))
+        part("sphere", (k * 0.5, 0.0, HEAD_Z - 0.02), (0.05, 0.08, 0.1), SKIN, parent, r=1.0)
+    part("sphere", (0, -0.495, HEAD_Z - 0.13), (0.035, 0.03, 0.04), SKIN_SHADE, parent, r=1.0)
+    part("sphere", (0, -0.474, HEAD_Z - 0.245), (0.07, 0.02, 0.018), MOUTH, parent, r=1.0)
+
+
+def body(parent, jacket, trim, pants, shoes, wide=1.0):
+    jm, tm, pm, sm = mat("jacket", jacket), mat("trim", trim, emit=3.0), mat("pants", pants), mat("shoes", shoes)
+    part("sphere", (0, 0, 1.62), (0.55 * wide, 0.32, 0.62), jm, parent, r=1.0)
+    part("cone", (0, 0, 1.12), (1.0, 0.65, 1.0), jm, parent, r1=0.5 * wide, r2=0.46 * wide, d=0.5)
+    part("cube", (0, -0.325, 1.55), (0.04, 0.02, 0.95), tm, parent)
+    part("cyl", (0, 0, 2.37), (1, 1, 1), SKIN, parent, r=0.13, d=0.3)
+    part("torus", (0, 0, 2.28), (1, 1, 1), jm, parent, R=0.2, r=0.07)
+    for k in (-1, 1):
+        part("cyl", (k * 0.2 * wide, 0, 0.55), (1, 1, 1), pm, parent, r=0.15, d=1.05)
+        part("sphere", (k * 0.2 * wide, -0.08, 0.1), (0.17, 0.28, 0.12), sm, parent, r=1.0)
+        part("sphere", (k * 0.6 * wide, 0, 2.08), (1, 1, 1), jm, parent, r=0.18)
+        part("cyl", (k * 0.7 * wide, 0, 1.62), (1, 1, 1), jm, parent, rot=(0, k * -0.12, 0), r=0.125, d=0.95)
+        part("cyl", (k * 0.76 * wide, 0, 1.17), (1, 1, 1), tm, parent, rot=(0, k * -0.12, 0), r=0.13, d=0.05)
+        part("sphere", (k * 0.79 * wide, 0, 1.05), (1, 1, 1), SKIN, parent, r=0.11)
+
+
+def new_root(name, x):
     root = bpy.data.objects.new(name, None)
     scene.collection.objects.link(root)
     root.location = (x, 0, 0)
-    jm, tm, hm, em = mat(name + "_j", jacket), mat(name + "_t", trim, emit=2.0), mat(name + "_h", hair), mat(name + "_e", eye)
-    part("cone", (0, 0, 0.8), (1, 1, 1), jm, root, r1=0.7, r2=0.55, d=1.6)
-    part("cube", (0, -0.66, 0.85), (0.07, 0.02, 1.45), tm, root)
-    part("cyl", (0, 0, 1.75), (1, 1, 1), SKIN_DARK, root, r=0.15, d=0.3)
-    part("sphere", (0, 0, 2.2), (1, 1, 1.1), SKIN, root, r=0.5)
-    part("sphere", (0, 0.1, 2.28), (1.04, 1.0, 1.12), hm, root, r=0.54)
-    if long_hair:
-        part("sphere", (0, 0.22, 1.95), (1.05, 0.8, 1.6), hm, root, r=0.5)
-    else:
-        part("sphere", (-0.28, -0.3, 2.62), (1.0, 0.7, 0.6), hm, root, r=0.3)
+    return root
+
+
+def adam(x):
+    root = new_root("Adam", x)
+    hair = mat("adam_hair", "#14172b", rough=0.4, flat=0.25)
+    body(root, "#2a2f45", "#7ee7ff", "#1b2038", "#0f1225", wide=1.0)
+    head_shape(root, SKIN, (0, 0, HEAD_Z))
+    hair_cap(root, hair, (0, 0.04, HEAD_Z + 0.03), (1.0, 1.0, 1.12), 0.56, 0.12, -0.3)
+    for i in range(-4, 5):
+        a = i * 0.2
+        l = 0.15 + 0.04 * ((i * 7) % 3)
+        strand(root, hair, 0.46 * math.sin(a), -0.48 * math.cos(a) - 0.03, 3.02 - l * 0.9, 0.075, l, (0.25, 0, -a * 0.6))
+    rng = random.Random(7)
+    for i in range(8):
+        a = i / 8 * math.tau
+        strand(root, hair, 0.3 * math.cos(a), 0.12 + 0.3 * math.sin(a), 3.33, 0.09, 0.28, (-0.5 * math.sin(a), 0.5 * math.cos(a), 0))
+    face(root, "#3d7bff", hair)
+    return root
+
+
+def mia(x):
+    root = new_root("Mia", x)
+    hair = mat("mia_hair", "#6b2a4f", rough=0.4, flat=0.25)
+    body(root, "#dfe7f5", "#2fd0b5", "#273252", "#e8eefc", wide=0.86)
+    head_shape(root, SKIN, (0, 0, HEAD_Z))
+    hair_cap(root, hair, (0, 0.04, HEAD_Z + 0.03), (1.02, 1.02, 1.12), 0.56, 0.1, -0.45)
+    part("sphere", (0, 0.28, 2.3), (0.6, 0.32, 0.98), hair, root, r=1.0)
     for k in (-1, 1):
-        part("sphere", (k * 0.18, -0.44, 2.17), (1, 0.5, 1.25), WHITE, root, r=0.095)
-        part("sphere", (k * 0.18, -0.47, 2.16), (1, 0.5, 1.2), em, root, r=0.06)
-    part("cube", (0, -0.5, 1.95), (0.16, 0.02, 0.03), MOUTH, root)
+        part("sphere", (k * 0.5, -0.05, 2.55), (0.11, 0.15, 0.5), hair, root, rot=(0, k * 0.05, 0), r=1.0)
+    for i in range(-4, 5):
+        a = i * 0.2
+        l = 0.17 + 0.03 * ((i * 5) % 3)
+        strand(root, hair, 0.46 * math.sin(a) + 0.05, -0.48 * math.cos(a) - 0.03, 3.03 - l * 0.9, 0.08, l, (0.25, 0, -a * 0.6 + 0.2))
+    face(root, "#2fb38a", hair)
     return root
 
 
 def the_ai(x):
-    root = bpy.data.objects.new("AI", None)
-    scene.collection.objects.link(root)
-    root.location = (x, 0, 0)
-    body, neck, head = mat("ai_b", "#cfd9ee"), mat("ai_n", "#b9c7e6"), mat("ai_h", "#e8f1ff")
-    glow = mat("ai_glow", "#7ee7ff", emit=6.0)
-    part("cone", (0, 0, 0.8), (1, 1, 1), body, root, r1=0.7, r2=0.55, d=1.6)
-    part("sphere", (0, -0.64, 1.1), (1, 0.5, 1), glow, root, r=0.1)
-    part("cyl", (0, 0, 1.75), (1, 1, 1), neck, root, r=0.15, d=0.3)
-    part("sphere", (0, 0, 2.2), (1, 1, 1.2), head, root, r=0.46)
-    part("cube", (0, -0.44, 2.2), (0.7, 0.1, 0.12), glow, root)
-    part("torus", (0, 0.35, 2.25), (1, 1, 1), glow, root, R=0.85, r=0.03, rot=(math.pi / 2, 0, 0))
+    root = new_root("AI", x)
+    glow = mat("ai_glow", "#7ee7ff", emit=7.0)
+    chrome = mat("ai_body", "#cfd9ee", rough=0.25, flat=0.2)
+    head = mat("ai_head", "#e8f1ff", rough=0.2, flat=0.25)
+    body(root, "#cfd9ee", "#7ee7ff", "#aab9d9", "#8fa2cc", wide=0.95)
+    part("sphere", (0, -0.3, 1.2), (0.09, 0.06, 0.09), glow, root, r=1.0)
+    part("sphere", (0, 0, HEAD_Z), (0.47, 0.47, 0.6), head, root, r=1.0)
+    part("cube", (0, -0.42, HEAD_Z), (0.7, 0.1, 0.1), glow, root)
+    part("torus", (0, 0.4, HEAD_Z + 0.05), (1, 1, 1), glow, root, rot=(math.pi / 2, 0, 0), R=0.85, r=0.03)
     return root
 
 
-human("Adam", -2.5, "#2a2f45", "#7ee7ff", "#14172b", "#3d7bff", False)
-human("Mia", 0.0, "#dfe7f5", "#2fd0b5", "#6b2a4f", "#2fb38a", True)
-the_ai(2.5)
+chars = [adam(-2.8), mia(0.0), the_ai(2.8)]
 
-bpy.ops.mesh.primitive_circle_add(radius=6, fill_type="NGON", location=(0, 0, 0))
+floor_mat = mat("floor", "#0b1230", rough=0.3, flat=0.1)
+bpy.ops.mesh.primitive_circle_add(radius=7, fill_type="NGON", vertices=64)
 floor = bpy.context.active_object
-floor.data.materials.append(mat("floor", "#0b1230"))
+floor.data.materials.append(floor_mat)
+
+rng = random.Random(11)
+bld = mat("bld", "#121a3d", flat=0.4)
+win_a, win_b, win_c = mat("wa", "#7ee7ff", emit=4.0), mat("wb", "#ff7ad9", emit=4.0), mat("wc", "#e8f1ff", emit=3.0)
+x = -22.0
+while x < 22:
+    w = rng.uniform(1.4, 2.6)
+    h = rng.uniform(5, 15)
+    y = rng.uniform(10, 16)
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(x + w / 2, y, h / 2))
+    b = bpy.context.active_object
+    b.scale = (w, 2.0, h)
+    b.data.materials.append(bld)
+    for _ in range(int(h * 1.4)):
+        wx = x + w / 2 + rng.uniform(-w / 2 + 0.2, w / 2 - 0.2)
+        wz = rng.uniform(0.6, h - 0.4)
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(wx, y - 1.02, wz))
+        wnd = bpy.context.active_object
+        wnd.scale = (0.18, 0.02, 0.24)
+        wnd.data.materials.append(rng.choice([win_a, win_a, win_b, win_c]))
+    x += w + rng.uniform(0.1, 0.6)
+
+moon_mat = mat("moon", "#cfe3ff", emit=3.0)
+bpy.ops.mesh.primitive_uv_sphere_add(radius=3.2, location=(7, 24, 10))
+bpy.context.active_object.data.materials.append(moon_mat)
 
 world = bpy.data.worlds.new("w")
 world.use_nodes = True
-world.node_tree.nodes["Background"].inputs["Color"].default_value = lin("#1b2a5e")
-world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
+bg = world.node_tree.nodes["Background"]
+bg.inputs["Color"].default_value = lin("#1b2a5e")
+bg.inputs["Strength"].default_value = 0.7
 scene.world = world
 
-bpy.ops.object.light_add(type="SUN", location=(4, -6, 8))
-sun = bpy.context.active_object
-sun.rotation_euler = (math.radians(50), 0, math.radians(30))
-sun.data.energy = 3.5
-bpy.ops.object.light_add(type="AREA", location=(-4, -6, 4))
-fill = bpy.context.active_object
-fill.data.energy = 300
-fill.data.color = (0.5, 0.8, 1.0)
 
-bpy.ops.object.camera_add()
-cam = bpy.context.active_object
+def light(kind, loc, rot, energy, color):
+    ld = bpy.data.lights.new(kind + "_l", kind)
+    ld.energy = energy
+    ld.color = color
+    lo = bpy.data.objects.new(kind + "_o", ld)
+    scene.collection.objects.link(lo)
+    lo.location = loc
+    lo.rotation_euler = rot
+    return lo
+
+
+light("SUN", (4, -8, 10), (math.radians(55), 0, math.radians(25)), 3.0, (1.0, 0.95, 0.9))
+light("AREA", (-6, 4, 5), (math.radians(70), 0, math.radians(-60)), 900, (0.3, 0.85, 1.0))
+light("AREA", (6, 4, 5), (math.radians(70), 0, math.radians(60)), 700, (1.0, 0.4, 0.85))
+light("AREA", (0, -8, 3), (math.radians(90), 0, 0), 250, (0.8, 0.9, 1.0))
+
+cam_data = bpy.data.cameras.new("cam")
+cam = bpy.data.objects.new("cam", cam_data)
+scene.collection.objects.link(cam)
 scene.camera = cam
+cam_data.dof.use_dof = True
 
 scene.render.engine = "CYCLES"
 scene.cycles.device = "CPU"
 scene.cycles.samples = args.samples
 scene.cycles.use_denoising = True
+scene.cycles.max_bounces = 4
 scene.render.resolution_x = args.width
 scene.render.resolution_y = args.height
 scene.render.resolution_percentage = 100
@@ -156,24 +292,36 @@ scene.view_settings.view_transform = "Standard"
 scene.render.use_freestyle = True
 vl = bpy.context.view_layer
 vl.use_freestyle = True
-if not vl.freestyle_settings.linesets:
-    bpy.ops.scene.freestyle_lineset_add()
-ls = vl.freestyle_settings.linesets[0]
+fs = vl.freestyle_settings
+ls = fs.linesets.new("lines")
+ls.select_silhouette = True
+ls.select_border = True
+ls.select_crease = True
+# Blender in background mode can leave a lineset without a line style (the
+# auto-created "LineSet" has none), and Freestyle then dies at render time with
+# 'NoneType' object has no attribute 'use_chaining'. Give every lineset one.
+for _ls in fs.linesets:
+    if _ls.linestyle is None:
+        _ls.linestyle = bpy.data.linestyles.new(_ls.name + "_style")
 if ls.linestyle is None:
-    ls.linestyle = bpy.data.linestyles.new("InkLine")
-ls.linestyle.thickness = 2.5 * args.width / 1920
+    ls.linestyle = bpy.data.linestyles.new("lines_style")
+ls.linestyle.thickness = 2.2 * args.width / 1920
 ls.linestyle.color = (0.02, 0.03, 0.1)
 
 shots = [
-    ("01_lineup", (0, -12, 1.9), 50),
-    ("02_adam", (-2.5, -7.0, 2.12), 85),
-    ("03_mia", (0, -7.0, 2.12), 85),
-    ("04_the_ai", (2.5, -7.0, 2.12), 85),
+    ("01_lineup", (0, -14, 1.8), 40, None, 11.0),
+    ("02_adam", (-2.8, -8.6, 2.7), 85, chars[0], 2.8),
+    ("03_mia", (0.0, -8.6, 2.7), 85, chars[1], 2.8),
+    ("04_the_ai", (2.8, -8.6, 2.7), 85, chars[2], 2.8),
 ]
-for name, loc, lens in shots:
+for name, loc, lens, target, fstop in shots:
     cam.location = loc
     cam.rotation_euler = (math.pi / 2, 0, 0)
-    cam.data.lens = lens
+    cam_data.lens = lens
+    cam_data.dof.aperture_fstop = fstop
+    cam_data.dof.focus_object = target
+    if target is None:
+        cam_data.dof.focus_distance = 14.0
     scene.render.filepath = os.path.join(args.out, name + ".png")
     bpy.ops.render.render(write_still=True)
     print("rendered", name)

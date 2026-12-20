@@ -15,5 +15,6 @@ Defaults are 1080p with 64 samples for a quick check. For 4K use width 3840, hei
 ## Notes
 - Characters are built from simple primitives, so this is for deciding the look, not final models.
 - Rendering is CPU only (GitHub runners have no GPU), so 4K at high samples is slow.
-- Tested on Blender 4.2.3 headless. The workflow renders all 4 PNGs at 1920x1080 / 64 samples in about 5 minutes on a GitHub runner.
-- Two fixes were needed to make it run: the Freestyle lineset is given a line style when it has none (it was a hard crash), and the close-up cameras sit further back so the whole head and shoulders are in frame.
+- v2 (full figures, city backdrop, depth of field, Freestyle outlines): tested on Blender 4.2.3 headless, renders all 4 PNGs.
+- Two fixes were needed for v2: every Freestyle lineset is given a line style when it has none (Blender in background mode leaves the auto-created "LineSet" without one, and the render then fails inside Freestyle), and the close-up cameras sit further back so the whole head, hair and halo are in frame.
+- v1 notes: the same Freestyle line-style fix, and the same close-up framing fix.
