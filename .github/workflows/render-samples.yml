@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       width:
-        description: "Render width (1920 = HD, 3840 = 4K)"
-        default: "1920"
-      height:
-        description: "Render height (1080 = HD, 2160 = 4K)"
+        description: "Render width, vertical 9:16 (1080 = HD, 2160 = 4K)"
         default: "1080"
+      height:
+        description: "Render height, vertical 9:16 (1920 = HD, 3840 = 4K)"
+        default: "1920"
       samples:
         description: "Cycles samples (64 = quick, 256+ = final)"
         default: "64"

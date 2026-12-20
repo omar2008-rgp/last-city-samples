@@ -23,8 +23,8 @@ import bpy
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 p = argparse.ArgumentParser()
 p.add_argument("--out", default="renders")
-p.add_argument("--width", type=int, default=1920)
-p.add_argument("--height", type=int, default=1080)
+p.add_argument("--width", type=int, default=1080)
+p.add_argument("--height", type=int, default=1920)
 p.add_argument("--samples", type=int, default=64)
 p.add_argument("--only", default=None,
                help="render a single shot instead of all of them (see scripts/list_shots.py for the names)")
@@ -299,6 +299,7 @@ cam = bpy.data.objects.new("cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
 cam_data.dof.use_dof = True
+cam_data.sensor_fit = "HORIZONTAL"
 
 scene.render.engine = "CYCLES"
 scene.cycles.device = "CPU"
@@ -327,14 +328,15 @@ for _ls in fs.linesets:
         _ls.linestyle = bpy.data.linestyles.new(_ls.name + "_style")
 if ls.linestyle is None:
     ls.linestyle = bpy.data.linestyles.new("lines_style")
-ls.linestyle.thickness = 2.2 * args.width / 1920
+ls.linestyle.thickness = 2.0 * args.width / 1080
 ls.linestyle.color = (0.02, 0.03, 0.1)
 
 shots = [
-    ("01_lineup", (0, -14, 1.8), 40, None, 11.0),
-    ("02_adam", (-2.8, -8.6, 2.7), 85, chars[0], 2.8),
-    ("03_mia", (0.0, -8.6, 2.7), 85, chars[1], 2.8),
-    ("04_the_ai", (2.8, -8.6, 2.7), 85, chars[2], 2.8),
+    ("01_wide", (0, -10, 4.0), 35, None, 10.0),
+    ("02_two_shot", (-1.4, -7, 2.4), 50, None, 7.0),
+    ("03_adam", (-2.8, -3.5, 2.55), 85, chars[0], 2.8),
+    ("04_mia", (0.0, -3.5, 2.55), 85, chars[1], 2.8),
+    ("05_the_ai", (2.8, -3.5, 2.55), 85, chars[2], 2.8),
 ]
 if args.only:
     want = args.only
@@ -349,7 +351,7 @@ for name, loc, lens, target, fstop in shots:
     cam_data.dof.aperture_fstop = fstop
     cam_data.dof.focus_object = target
     if target is None:
-        cam_data.dof.focus_distance = 14.0
+        cam_data.dof.focus_distance = abs(loc[1])
     scene.render.filepath = os.path.join(args.out, name + ".png")
     bpy.ops.render.render(write_still=True)
     print("rendered", name)
