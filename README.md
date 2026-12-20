@@ -12,6 +12,13 @@ Defaults are 1080p with 64 samples for a quick check. For 4K use width 3840, hei
 ## Local run
     blender -b -P scripts/make_samples.py -- --out renders --width 1920 --height 1080 --samples 64
 
+## Run one shot only
+    blender -b -P scripts/make_samples.py -- --out renders --only 03_mia
+
+`--only` takes 01_lineup, 02_adam, 03_mia, 04_the_ai (or the short names lineup, adam, mia, ai). Without it the script renders all four in one process.
+
+The workflow runs one job per shot in parallel, so the four frames render concurrently, then a final job collects them into the single `character-samples` artifact.
+
 ## Notes
 - Characters are built from simple primitives, so this is for deciding the look, not final models.
 - Rendering is CPU only (GitHub runners have no GPU), so 4K at high samples is slow.

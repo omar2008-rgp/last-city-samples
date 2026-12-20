@@ -15,8 +15,17 @@ on:
 
 jobs:
   render:
+    name: render ${{ matrix.shot }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shot:
+          - 01_lineup
+          - 02_adam
+          - 03_mia
+          - 04_the_ai
     steps:
       - uses: actions/checkout@v4
 
@@ -29,13 +38,33 @@ jobs:
           tar -xf blender.tar.xz -C "$HOME/blender" --strip-components=1
           echo "$HOME/blender" >> "$GITHUB_PATH"
 
-      - name: Render samples
+      - name: Render ${{ matrix.shot }}
         run: |
           blender -b -P scripts/make_samples.py -- \
             --out renders \
+            --only "${{ matrix.shot }}" \
             --width "${{ inputs.width }}" \
             --height "${{ inputs.height }}" \
             --samples "${{ inputs.samples }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sample-${{ matrix.shot }}
+          path: renders/*.png
+
+  combine:
+    name: combine into character-samples
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sample-*
+          merge-multiple: true
+          path: renders
+
+      - name: List the frames
+        run: ls -l renders
 
       - uses: actions/upload-artifact@v4
         with:

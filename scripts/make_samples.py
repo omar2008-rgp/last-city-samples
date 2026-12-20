@@ -26,6 +26,8 @@ p.add_argument("--out", default="renders")
 p.add_argument("--width", type=int, default=1920)
 p.add_argument("--height", type=int, default=1080)
 p.add_argument("--samples", type=int, default=64)
+p.add_argument("--only", default=None,
+               help="render a single shot instead of all four: 01_lineup, 02_adam, 03_mia, 04_the_ai (short names lineup/adam/mia/ai also work)")
 args = p.parse_args(argv)
 
 os.makedirs(args.out, exist_ok=True)
@@ -314,6 +316,12 @@ shots = [
     ("03_mia", (0.0, -8.6, 2.7), 85, chars[1], 2.8),
     ("04_the_ai", (2.8, -8.6, 2.7), 85, chars[2], 2.8),
 ]
+if args.only:
+    want = args.only
+    shots = [s for s in shots if s[0] == want or s[0].split("_", 1)[1] == want]
+    if not shots:
+        sys.exit("unknown --only value %r; choose from 01_lineup, 02_adam, 03_mia, 04_the_ai" % want)
+
 for name, loc, lens, target, fstop in shots:
     cam.location = loc
     cam.rotation_euler = (math.pi / 2, 0, 0)
